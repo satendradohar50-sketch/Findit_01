@@ -1,12 +1,20 @@
-import 'dart:io';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-void main() {
+import 'firebase_options.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   runApp(const FindItApp());
 }
 
@@ -37,7 +45,7 @@ class FindItApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const FindItHome(),
+      home: const AuthGate(),
     );
   }
 }
@@ -50,20 +58,7 @@ const Color purpleColor = Color(0xFF8B7CFF);
 const Color blueColor = Color(0xFF5BA8FF);
 const Color greenColor = Color(0xFF48D6A0);
 
-
-// ---------------- IMAGE HELPER (web + mobile) ----------------
-
-Widget pickedImage(
-    String path, {
-      double? height,
-      double? width,
-      BoxFit? fit,
-    }) {
-  if (kIsWeb) {
-    return Image.network(path, height: height, width: width, fit: fit);
-  }
-  return Image.file(File(path), height: height, width: width, fit: fit);
-}
+// ---------------- HELPERS ----------------
 
 IconData placeIcon(String placeType) {
   switch (placeType) {
@@ -78,9 +73,48 @@ IconData placeIcon(String placeType) {
   }
 }
 
+Widget memImage(
+    Uint8List bytes, {
+      double? height,
+      double? width,
+      BoxFit fit = BoxFit.cover,
+    }) {
+  return Image.memory(
+    bytes,
+    height: height,
+    width: width,
+    fit: fit,
+    gaplessPlayback: true,
+  );
+}
+
+String authMessage(FirebaseAuthException e) {
+  switch (e.code) {
+    case 'user-not-found':
+    case 'wrong-password':
+    case 'invalid-credential':
+      return 'Email ya password galat hai.';
+    case 'email-already-in-use':
+      return 'Is email se account pehle se bana hai. Login karo.';
+    case 'weak-password':
+      return 'Password kam se kam 6 characters ka rakho.';
+    case 'invalid-email':
+      return 'Email sahi nahi hai.';
+    case 'network-request-failed':
+      return 'Internet check karo.';
+    case 'too-many-requests':
+      return 'Bahut koshish ho gayi, thodi der baad try karo.';
+    default:
+      return e.message ?? 'Kuch gadbad hui.';
+  }
+}
+
 // ---------------- MODELS ----------------
 
 class ClaimRecord {
+  final String itemId;
+  final String itemTitle;
+  final String ownerUid;
   final String name;
   final String phone;
   final String idNumber;
@@ -89,6 +123,9 @@ class ClaimRecord {
   final DateTime time;
 
   ClaimRecord({
+    required this.itemId,
+    required this.itemTitle,
+    required this.ownerUid,
     required this.name,
     required this.phone,
     required this.idNumber,
@@ -102,49 +139,60 @@ class ClaimRecord {
           '${time.hour}:${time.minute.toString().padLeft(2, '0')}';
 
   Map<String, dynamic> toMap() => {
+    'itemId': itemId,
+    'itemTitle': itemTitle,
+    'ownerUid': ownerUid,
     'name': name,
     'phone': phone,
     'idNumber': idNumber,
     'proofNote': proofNote,
     'handedBy': handedBy,
-    'time': time.toIso8601String(),
+    'time': Timestamp.fromDate(time),
   };
 
   factory ClaimRecord.fromMap(Map<String, dynamic> m) => ClaimRecord(
+    itemId: m['itemId'] ?? '',
+    itemTitle: m['itemTitle'] ?? '',
+    ownerUid: m['ownerUid'] ?? '',
     name: m['name'] ?? '',
     phone: m['phone'] ?? '',
     idNumber: m['idNumber'] ?? '',
     proofNote: m['proofNote'] ?? '',
     handedBy: m['handedBy'] ?? '',
-    time: DateTime.tryParse(m['time'] ?? '') ?? DateTime.now(),
+    time: (m['time'] as Timestamp?)?.toDate() ?? DateTime.now(),
   );
 }
 
 class LostItem {
-  String? id;
-  String title;
-  String category;
-  String location;
-  String description;
-  String type;
-  String date;
-  String contact;
-  String reporterName;
-  bool resolved;
-  int reward;
-  String placeType;
-  String transportNo;
-  String coach;
-  String seat;
-  String fromPlace;
-  String toPlace;
-  String? imagePath;
-  double? lat;
-  double? lng;
-  final List<ClaimRecord> claims;
+  final String id;
+  final String reporterUid;
+  final String reporterName;
+  final String title;
+  final String category;
+  final String location;
+  final String description;
+  final String type;
+  final String date;
+  final String contact;
+  final bool resolved;
+  final int reward;
+  final String placeType;
+  final String transportNo;
+  final String coach;
+  final String seat;
+  final String fromPlace;
+  final String toPlace;
+  final String? imageB64;
+  final double? lat;
+  final double? lng;
+  final DateTime createdAt;
+
+  Uint8List? _bytes;
 
   LostItem({
-    this.id,
+    this.id = '',
+    required this.reporterUid,
+    required this.reporterName,
     required this.title,
     required this.category,
     required this.location,
@@ -152,7 +200,6 @@ class LostItem {
     required this.type,
     required this.date,
     required this.contact,
-    this.reporterName = 'Unknown',
     this.resolved = false,
     this.reward = 0,
     this.placeType = 'College',
@@ -161,78 +208,319 @@ class LostItem {
     this.seat = '',
     this.fromPlace = '',
     this.toPlace = '',
-    this.imagePath,
+    this.imageB64,
     this.lat,
     this.lng,
-    List<ClaimRecord>? claims,
-  }) : claims = claims ?? [];
+    required this.createdAt,
+  });
+
+  Uint8List? get imageBytes {
+    if (imageB64 == null || imageB64!.isEmpty) return null;
+    return _bytes ??= base64Decode(imageB64!);
+  }
+
+  Map<String, dynamic> toMap() => {
+    'reporterUid': reporterUid,
+    'reporterName': reporterName,
+    'title': title,
+    'category': category,
+    'location': location,
+    'description': description,
+    'type': type,
+    'date': date,
+    'contact': contact,
+    'resolved': resolved,
+    'reward': reward,
+    'placeType': placeType,
+    'transportNo': transportNo,
+    'coach': coach,
+    'seat': seat,
+    'fromPlace': fromPlace,
+    'toPlace': toPlace,
+    'imageB64': imageB64,
+    'lat': lat,
+    'lng': lng,
+    'createdAt': Timestamp.fromDate(createdAt),
+  };
+
+  factory LostItem.fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data() ?? {};
+    return LostItem(
+      id: d.id,
+      reporterUid: m['reporterUid'] ?? '',
+      reporterName: m['reporterName'] ?? 'Unknown',
+      title: m['title'] ?? '',
+      category: m['category'] ?? 'Other',
+      location: m['location'] ?? '',
+      description: m['description'] ?? '',
+      type: m['type'] ?? 'Lost',
+      date: m['date'] ?? '',
+      contact: m['contact'] ?? '',
+      resolved: m['resolved'] ?? false,
+      reward: (m['reward'] as num?)?.toInt() ?? 0,
+      placeType: m['placeType'] ?? 'College',
+      transportNo: m['transportNo'] ?? '',
+      coach: m['coach'] ?? '',
+      seat: m['seat'] ?? '',
+      fromPlace: m['fromPlace'] ?? '',
+      toPlace: m['toPlace'] ?? '',
+      imageB64: m['imageB64'],
+      lat: (m['lat'] as num?)?.toDouble(),
+      lng: (m['lng'] as num?)?.toDouble(),
+      createdAt: (m['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+    );
+  }
 }
 
-// ---------------- SAMPLE DATA ----------------
+// ---------------- AUTH GATE ----------------
 
-List<LostItem> sampleItems = [
-  LostItem(
-    title: 'Black Wallet',
-    category: 'Wallet',
-    location: 'College Library',
-    description: 'Black leather wallet. Owner can identify contents.',
-    type: 'Lost',
-    date: 'Today',
-    contact: 'student@example.com',
-    reporterName: 'Student A',
-  ),
-  LostItem(
-    title: 'Blue Water Bottle',
-    category: 'Bottle',
-    location: 'Canteen',
-    description: 'Blue bottle found near the canteen.',
-    type: 'Found',
-    date: 'Yesterday',
-    contact: 'finder@example.com',
-    reporterName: 'Finder A',
-  ),
-  LostItem(
-    title: 'Engineering Book',
-    category: 'Books',
-    location: 'Classroom 204',
-    description: 'Engineering mathematics book.',
-    type: 'Lost',
-    date: '12 Dec 2026',
-    contact: 'student2@example.com',
-    reporterName: 'Student B',
-  ),
-  LostItem(
-    title: 'Black Backpack',
-    category: 'Bag',
-    location: 'Sports Ground',
-    description: 'A black backpack was found near the ground.',
-    type: 'Found',
-    date: '14 Dec 2026',
-    contact: 'finder2@example.com',
-    reporterName: 'Finder B',
-  ),
-  LostItem(
-    title: 'Grey Laptop Bag',
-    category: 'Bag',
-    location: 'Train 12919 • Coach B2 • Seat 45',
-    description: 'Left on the seat while getting down.',
-    type: 'Lost',
-    date: '15 Dec 2026',
-    contact: 'student3@example.com',
-    reporterName: 'Student C',
-    placeType: 'Train',
-    transportNo: '12919',
-    coach: 'B2',
-    seat: '45',
-    fromPlace: 'Delhi',
-    toPlace: 'Indore',
-  ),
-];
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.userChanges(),
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final user = snap.data;
+        if (user == null) return const LoginScreen();
+        return FindItHome(user: user);
+      },
+    );
+  }
+}
+
+// ---------------- LOGIN SCREEN ----------------
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final formKey = GlobalKey<FormState>();
+  final nameC = TextEditingController();
+  final emailC = TextEditingController();
+  final passC = TextEditingController();
+
+  bool isLogin = true;
+  bool loading = false;
+  bool hidePass = true;
+  String? error;
+
+  @override
+  void dispose() {
+    nameC.dispose();
+    emailC.dispose();
+    passC.dispose();
+    super.dispose();
+  }
+
+  Future<void> submit() async {
+    if (!formKey.currentState!.validate()) return;
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final auth = FirebaseAuth.instance;
+      if (isLogin) {
+        await auth.signInWithEmailAndPassword(
+          email: emailC.text.trim(),
+          password: passC.text,
+        );
+      } else {
+        final cred = await auth.createUserWithEmailAndPassword(
+          email: emailC.text.trim(),
+          password: passC.text,
+        );
+        await cred.user?.updateDisplayName(nameC.text.trim());
+        await cred.user?.reload();
+      }
+    } on FirebaseAuthException catch (e) {
+      if (mounted) setState(() => error = authMessage(e));
+    } catch (e) {
+      if (mounted) setState(() => error = 'Kuch gadbad hui: $e');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> forgotPassword() async {
+    final email = emailC.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() => error = 'Pehle upar apna email daalo.');
+      return;
+    }
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Password reset email bhej diya.')),
+        );
+      }
+    } on FirebaseAuthException catch (e) {
+      if (mounted) setState(() => error = authMessage(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Form(
+                key: formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'FINDIT',
+                      style: TextStyle(
+                        color: purpleColor,
+                        letterSpacing: 4,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Find what matters.',
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      isLogin
+                          ? 'Login karo, aapka data hamesha safe rahega.'
+                          : 'Naya account banao.',
+                      style: const TextStyle(color: Colors.white60),
+                    ),
+                    const SizedBox(height: 26),
+                    if (!isLogin)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: TextFormField(
+                          controller: nameC,
+                          decoration: const InputDecoration(
+                            labelText: 'Your Name',
+                            prefixIcon: Icon(Icons.person_outline),
+                          ),
+                          validator: (v) => (v == null || v.trim().isEmpty)
+                              ? 'Please enter your name'
+                              : null,
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: TextFormField(
+                        controller: emailC,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Email',
+                          prefixIcon: Icon(Icons.email_outlined),
+                        ),
+                        validator: (v) =>
+                        (v == null || !v.trim().contains('@'))
+                            ? 'Please enter a valid email'
+                            : null,
+                      ),
+                    ),
+                    TextFormField(
+                      controller: passC,
+                      obscureText: hidePass,
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            hidePass ? Icons.visibility : Icons.visibility_off,
+                          ),
+                          onPressed: () =>
+                              setState(() => hidePass = !hidePass),
+                        ),
+                      ),
+                      validator: (v) => (v == null || v.length < 6)
+                          ? 'Password kam se kam 6 characters ka ho'
+                          : null,
+                    ),
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Text(
+                          error!,
+                          style: const TextStyle(color: Colors.redAccent),
+                        ),
+                      ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: ElevatedButton(
+                        onPressed: loading ? null : submit,
+                        child: loading
+                            ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child:
+                          CircularProgressIndicator(strokeWidth: 2),
+                        )
+                            : Text(isLogin ? 'Login' : 'Create account'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton(
+                          onPressed: loading
+                              ? null
+                              : () => setState(() {
+                            isLogin = !isLogin;
+                            error = null;
+                          }),
+                          child: Text(
+                            isLogin
+                                ? 'Naya account banao'
+                                : 'Pehle se account hai? Login',
+                          ),
+                        ),
+                        if (isLogin)
+                          TextButton(
+                            onPressed: loading ? null : forgotPassword,
+                            child: const Text('Forgot password?'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 // ---------------- MAIN HOME ----------------
 
 class FindItHome extends StatefulWidget {
-  const FindItHome({super.key});
+  final User user;
+
+  const FindItHome({super.key, required this.user});
 
   @override
   State<FindItHome> createState() => _FindItHomeState();
@@ -244,7 +532,69 @@ class _FindItHomeState extends State<FindItHome> {
   String claimSearch = '';
   String selectedFilter = 'All';
 
-  List<LostItem> items = List.from(sampleItems);
+  bool loading = true;
+  String? loadError;
+  List<LostItem> items = [];
+  List<ClaimRecord> claims = [];
+
+  StreamSubscription? itemsSub;
+  StreamSubscription? claimsSub;
+
+  User get user => widget.user;
+  String get uid => widget.user.uid;
+
+  String get displayName {
+    final n = user.displayName ?? '';
+    if (n.isNotEmpty) return n;
+    return user.email ?? 'FindIt User';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final db = FirebaseFirestore.instance;
+
+    itemsSub = db
+        .collection('items')
+        .orderBy('createdAt', descending: true)
+        .limit(100)
+        .snapshots()
+        .listen(
+          (snap) {
+        setState(() {
+          items = snap.docs.map((d) => LostItem.fromDoc(d)).toList();
+          loading = false;
+          loadError = null;
+        });
+      },
+      onError: (e) {
+        setState(() {
+          loadError = '$e';
+          loading = false;
+        });
+      },
+    );
+
+    claimsSub = db
+        .collection('claims')
+        .where('ownerUid', isEqualTo: uid)
+        .snapshots()
+        .listen(
+          (snap) {
+        final list = snap.docs.map((d) => ClaimRecord.fromMap(d.data())).toList();
+        list.sort((a, b) => b.time.compareTo(a.time));
+        setState(() => claims = list);
+      },
+      onError: (_) {},
+    );
+  }
+
+  @override
+  void dispose() {
+    itemsSub?.cancel();
+    claimsSub?.cancel();
+    super.dispose();
+  }
 
   List<LostItem> get filteredItems {
     return items.where((item) {
@@ -263,34 +613,34 @@ class _FindItHomeState extends State<FindItHome> {
     }).toList();
   }
 
-  List<MapEntry<LostItem, ClaimRecord>> get allClaims {
-    final list = <MapEntry<LostItem, ClaimRecord>>[];
-    for (final item in items) {
-      for (final c in item.claims) {
-        list.add(MapEntry(item, c));
+  List<LostItem> get myItems =>
+      items.where((i) => i.reporterUid == uid).toList();
+
+  Future<void> addItem(LostItem item) async {
+    await FirebaseFirestore.instance.collection('items').add(item.toMap());
+  }
+
+  Future<void> markResolved(LostItem item) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('items')
+          .doc(item.id)
+          .update({'resolved': true});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Update nahi hua: $e')),
+        );
       }
     }
-    list.sort((a, b) => b.value.time.compareTo(a.value.time));
-    return list;
   }
 
-  void addItem(LostItem item) {
-    setState(() {
-      items.insert(0, item);
-    });
-  }
-
-  void markResolved(LostItem item) {
-    setState(() {
-      item.resolved = true;
-    });
-  }
-
-  void addClaim(LostItem item, ClaimRecord record) {
-    setState(() {
-      item.claims.add(record);
-      item.resolved = true;
-    });
+  Future<void> addClaim(LostItem item, ClaimRecord record) async {
+    final db = FirebaseFirestore.instance;
+    final batch = db.batch();
+    batch.set(db.collection('claims').doc(), record.toMap());
+    batch.update(db.collection('items').doc(item.id), {'resolved': true});
+    await batch.commit();
   }
 
   Future<void> openMap(LostItem item) async {
@@ -319,6 +669,7 @@ class _FindItHomeState extends State<FindItHome> {
       backgroundColor: cardColor,
       builder: (context) => ClaimForm(
         item: item,
+        ownerUid: uid,
         onSubmit: (record) => addClaim(item, record),
       ),
     );
@@ -384,6 +735,8 @@ class _FindItHomeState extends State<FindItHome> {
   // ---------------- HOME SCREEN ----------------
 
   Widget buildHome() {
+    final list = filteredItems;
+
     return Column(
       children: [
         Padding(
@@ -543,7 +896,20 @@ class _FindItHomeState extends State<FindItHome> {
 
         // ITEM LIST
         Expanded(
-          child: filteredItems.isEmpty
+          child: loading
+              ? const Center(child: CircularProgressIndicator())
+              : loadError != null
+              ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Data load nahi hua.\nFirestore rules publish kiye? \n\n$loadError',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          )
+              : list.isEmpty
               ? const Center(
             child: Text(
               'No matching items found.',
@@ -552,9 +918,9 @@ class _FindItHomeState extends State<FindItHome> {
           )
               : ListView.builder(
             padding: const EdgeInsets.fromLTRB(20, 5, 20, 90),
-            itemCount: filteredItems.length,
+            itemCount: list.length,
             itemBuilder: (context, index) {
-              return itemCard(filteredItems[index]);
+              return itemCard(list[index]);
             },
           ),
         ),
@@ -602,6 +968,7 @@ class _FindItHomeState extends State<FindItHome> {
 
   Widget itemCard(LostItem item) {
     final isLost = item.type == 'Lost';
+    final bytes = item.imageBytes;
 
     return InkWell(
       borderRadius: BorderRadius.circular(18),
@@ -618,14 +985,10 @@ class _FindItHomeState extends State<FindItHome> {
         ),
         child: Row(
           children: [
-            item.imagePath != null
+            bytes != null
                 ? ClipRRect(
               borderRadius: BorderRadius.circular(15),
-              child: pickedImage(item.imagePath!,
-                height: 55,
-                width: 55,
-                fit: BoxFit.cover,
-              ),
+              child: memImage(bytes, height: 55, width: 55),
             )
                 : Container(
               height: 55,
@@ -755,6 +1118,10 @@ class _FindItHomeState extends State<FindItHome> {
   // ---------------- ITEM DETAILS ----------------
 
   void showItemDetails(LostItem item) {
+    final isOwner = item.reporterUid == uid;
+    final bytes = item.imageBytes;
+    final itemClaims = claims.where((c) => c.itemId == item.id).toList();
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -795,15 +1162,15 @@ class _FindItHomeState extends State<FindItHome> {
                     subtitle: Text('${item.type} • ${item.category}'),
                   ),
                   const Divider(height: 30),
-                  if (item.imagePath != null)
+                  if (bytes != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 15),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(14),
-                        child: pickedImage(item.imagePath!,
+                        child: memImage(
+                          bytes,
                           height: 200,
                           width: double.infinity,
-                          fit: BoxFit.cover,
                         ),
                       ),
                     ),
@@ -834,7 +1201,7 @@ class _FindItHomeState extends State<FindItHome> {
                       ),
                     ),
                   const SizedBox(height: 10),
-                  if (!item.resolved)
+                  if (!item.resolved && !isOwner)
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
@@ -846,26 +1213,23 @@ class _FindItHomeState extends State<FindItHome> {
                         label: const Text('Contact Reporter'),
                       ),
                     ),
-                  if (!item.resolved && item.type == 'Found')
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: greenColor,
-                            foregroundColor: Colors.black,
-                          ),
-                          onPressed: () {
-                            Navigator.pop(context);
-                            openClaimForm(item);
-                          },
-                          icon: const Icon(Icons.handshake),
-                          label: const Text('Hand over to owner'),
+                  if (!item.resolved && item.type == 'Found' && isOwner)
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: greenColor,
+                          foregroundColor: Colors.black,
                         ),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          openClaimForm(item);
+                        },
+                        icon: const Icon(Icons.handshake),
+                        label: const Text('Hand over to owner'),
                       ),
                     ),
-                  if (!item.resolved && item.type == 'Found')
+                  if (!item.resolved && item.type == 'Found' && !isOwner)
                     Center(
                       child: TextButton(
                         onPressed: () {
@@ -875,14 +1239,14 @@ class _FindItHomeState extends State<FindItHome> {
                         child: const Text('I think this item is mine'),
                       ),
                     ),
-                  if (item.claims.isNotEmpty) ...[
+                  if (isOwner && itemClaims.isNotEmpty) ...[
                     const Divider(height: 30),
                     const Text(
                       'Handover history',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
-                    ...item.claims.map(
+                    ...itemClaims.map(
                           (c) => ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(
@@ -926,10 +1290,10 @@ class _FindItHomeState extends State<FindItHome> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Contact information'),
-        content: Text(
-          'Reporter contact: ${item.contact}\n\n'
-              'Demo only: In the live app, contact details will be shared '
-              'through a secure messaging system.',
+        content: SelectableText(
+          'Reporter: ${item.reporterName}\n'
+              'Email: ${item.contact}\n\n'
+              'Apni pehchaan ki details sirf reporter ko private me batana.',
         ),
         actions: [
           TextButton(
@@ -966,6 +1330,8 @@ class _FindItHomeState extends State<FindItHome> {
   // ---------------- MY REPORTS ----------------
 
   Widget buildMyReports() {
+    final mine = myItems;
+
     return Padding(
       padding: const EdgeInsets.all(20),
       child: Column(
@@ -985,12 +1351,12 @@ class _FindItHomeState extends State<FindItHome> {
           ),
           const SizedBox(height: 20),
           Expanded(
-            child: items.isEmpty
+            child: mine.isEmpty
                 ? const Center(child: Text('No reports yet.'))
                 : ListView.builder(
-              itemCount: items.length,
+              itemCount: mine.length,
               itemBuilder: (context, index) {
-                final item = items[index];
+                final item = mine[index];
                 return Column(
                   children: [
                     itemCard(item),
@@ -1017,12 +1383,11 @@ class _FindItHomeState extends State<FindItHome> {
 
   Widget buildClaimLog() {
     final q = claimSearch.toLowerCase();
-    final list = allClaims.where((e) {
-      final c = e.value;
+    final list = claims.where((c) {
       return c.name.toLowerCase().contains(q) ||
           c.phone.contains(q) ||
           c.idNumber.toLowerCase().contains(q) ||
-          e.key.title.toLowerCase().contains(q);
+          c.itemTitle.toLowerCase().contains(q);
     }).toList();
 
     return Padding(
@@ -1036,7 +1401,7 @@ class _FindItHomeState extends State<FindItHome> {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Kisne kaunsa saman liya — poora record.',
+            'Kisne kaunsa saman liya — sirf aapko dikhta hai.',
             style: TextStyle(color: Colors.white60),
           ),
           const SizedBox(height: 16),
@@ -1059,8 +1424,7 @@ class _FindItHomeState extends State<FindItHome> {
                 : ListView.builder(
               itemCount: list.length,
               itemBuilder: (context, i) {
-                final item = list[i].key;
-                final c = list[i].value;
+                final c = list[i];
                 return Container(
                   width: double.infinity,
                   margin: const EdgeInsets.only(bottom: 12),
@@ -1076,7 +1440,7 @@ class _FindItHomeState extends State<FindItHome> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        item.title,
+                        c.itemTitle,
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
@@ -1111,7 +1475,9 @@ class _FindItHomeState extends State<FindItHome> {
   // ---------------- PROFILE ----------------
 
   Widget buildProfile() {
-    return Padding(
+    final mine = myItems;
+
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
@@ -1122,32 +1488,32 @@ class _FindItHomeState extends State<FindItHome> {
             child: Icon(Icons.person, size: 48),
           ),
           const SizedBox(height: 15),
-          const Text(
-            'FindIt User',
-            style: TextStyle(
+          Text(
+            displayName,
+            style: const TextStyle(
               fontSize: 24,
               fontWeight: FontWeight.bold,
             ),
           ),
-          const Text(
-            'Satendra@gmail.com',
-            style: TextStyle(color: Colors.white60),
+          Text(
+            user.email ?? '',
+            style: const TextStyle(color: Colors.white60),
           ),
           const SizedBox(height: 30),
           profileTile(
             Icons.inventory_2,
             'My Reports',
-            '${items.length} reports',
+            '${mine.length} reports',
           ),
           profileTile(
             Icons.check_circle,
             'Resolved Items',
-            '${items.where((e) => e.resolved).length} resolved',
+            '${mine.where((e) => e.resolved).length} resolved',
           ),
           profileTile(
             Icons.fact_check,
             'Handovers',
-            '${allClaims.length} recorded',
+            '${claims.length} recorded',
           ),
           profileTile(
             Icons.info_outline,
@@ -1158,6 +1524,42 @@ class _FindItHomeState extends State<FindItHome> {
             Icons.privacy_tip_outlined,
             'Privacy',
             'Your information matters',
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: OutlinedButton.icon(
+              onPressed: confirmLogout,
+              icon: const Icon(Icons.logout, color: Colors.redAccent),
+              label: const Text(
+                'Logout',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void confirmLogout() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Logout?'),
+        content: const Text('Aapka data safe rahega. Dobara login karke wapas aa sakte ho.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              FirebaseAuth.instance.signOut();
+            },
+            child: const Text('Logout'),
           ),
         ],
       ),
@@ -1184,7 +1586,7 @@ class _FindItHomeState extends State<FindItHome> {
 
 class ReportForm extends StatefulWidget {
   final String type;
-  final Function(LostItem) onSubmit;
+  final Future<void> Function(LostItem) onSubmit;
 
   const ReportForm({
     super.key,
@@ -1202,8 +1604,9 @@ class _ReportFormState extends State<ReportForm> {
   final titleController = TextEditingController();
   final locationController = TextEditingController();
   final descriptionController = TextEditingController();
-  final contactController = TextEditingController();
-  final nameController = TextEditingController();
+  final contactController = TextEditingController(
+    text: FirebaseAuth.instance.currentUser?.email ?? '',
+  );
   final rewardController = TextEditingController();
   final transportC = TextEditingController();
   final coachC = TextEditingController();
@@ -1215,9 +1618,10 @@ class _ReportFormState extends State<ReportForm> {
   String placeType = 'College';
   DateTime? pickedDate;
 
-  String? imagePath;
+  Uint8List? imageBytes;
   double? lat, lng;
   bool locating = false;
+  bool saving = false;
 
   final categories = [
     'Books',
@@ -1234,7 +1638,6 @@ class _ReportFormState extends State<ReportForm> {
     locationController.dispose();
     descriptionController.dispose();
     contactController.dispose();
-    nameController.dispose();
     rewardController.dispose();
     transportC.dispose();
     coachC.dispose();
@@ -1262,9 +1665,19 @@ class _ReportFormState extends State<ReportForm> {
   }
 
   Future<void> pickImage(ImageSource source) async {
-    final x = await ImagePicker()
-        .pickImage(source: source, imageQuality: 70, maxWidth: 1200);
-    if (x != null) setState(() => imagePath = x.path);
+    try {
+      final x = await ImagePicker()
+          .pickImage(source: source, imageQuality: 50, maxWidth: 800);
+      if (x == null) return;
+      final bytes = await x.readAsBytes();
+      if (bytes.length > 700 * 1024) {
+        snack('Photo bahut badi hai, chhoti photo chuno.');
+        return;
+      }
+      setState(() => imageBytes = bytes);
+    } catch (e) {
+      snack('Photo nahi mil payi.');
+    }
   }
 
   Future<void> getLocation() async {
@@ -1291,8 +1704,11 @@ class _ReportFormState extends State<ReportForm> {
     }
   }
 
-  void submitForm() {
+  Future<void> submitForm() async {
     if (!formKey.currentState!.validate()) return;
+
+    final u = FirebaseAuth.instance.currentUser;
+    if (u == null) return;
 
     String loc = locationController.text.trim();
     final coach = coachC.text.trim();
@@ -1308,6 +1724,10 @@ class _ReportFormState extends State<ReportForm> {
     final isTransport = placeType == 'Train' || placeType == 'Bus';
 
     final newItem = LostItem(
+      reporterUid: u.uid,
+      reporterName: (u.displayName ?? '').isNotEmpty
+          ? u.displayName!
+          : (u.email ?? 'User'),
       title: titleController.text.trim(),
       category: category,
       location: loc,
@@ -1319,24 +1739,34 @@ class _ReportFormState extends State<ReportForm> {
       toPlace: isTransport ? toC.text.trim() : '',
       description: descriptionController.text.trim(),
       contact: contactController.text.trim(),
-      reporterName: nameController.text.trim(),
       type: widget.type,
       date: dateText,
       reward: int.tryParse(rewardController.text.trim()) ?? 0,
-      imagePath: imagePath,
+      imageB64: imageBytes == null ? null : base64Encode(imageBytes!),
       lat: lat,
       lng: lng,
+      createdAt: DateTime.now(),
     );
 
-    widget.onSubmit(newItem);
-    Navigator.pop(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${widget.type} item report added successfully!'),
-        backgroundColor: greenColor,
-      ),
-    );
+    setState(() => saving = true);
+    try {
+      await widget.onSubmit(newItem);
+      navigator.pop();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('${widget.type} item report added successfully!'),
+          backgroundColor: greenColor,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        snack('Save nahi hua: $e');
+      }
+    }
   }
 
   Widget buildField(
@@ -1398,7 +1828,6 @@ class _ReportFormState extends State<ReportForm> {
                 ),
               ),
               const SizedBox(height: 20),
-              buildField('Your Name', nameController),
               buildField('Item Name', titleController),
               DropdownButtonFormField<String>(
                 value: category,
@@ -1506,15 +1935,15 @@ class _ReportFormState extends State<ReportForm> {
               const SizedBox(height: 12),
 
               // PHOTO
-              if (imagePath != null)
+              if (imageBytes != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child: pickedImage(imagePath!,
+                    child: memImage(
+                      imageBytes!,
                       height: 160,
                       width: double.infinity,
-                      fit: BoxFit.cover,
                     ),
                   ),
                 ),
@@ -1567,9 +1996,15 @@ class _ReportFormState extends State<ReportForm> {
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton.icon(
-                  onPressed: submitForm,
-                  icon: const Icon(Icons.check),
-                  label: const Text('Submit Report'),
+                  onPressed: saving ? null : submitForm,
+                  icon: saving
+                      ? const SizedBox(
+                    height: 18,
+                    width: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                      : const Icon(Icons.check),
+                  label: Text(saving ? 'Saving...' : 'Submit Report'),
                 ),
               ),
             ],
@@ -1584,9 +2019,15 @@ class _ReportFormState extends State<ReportForm> {
 
 class ClaimForm extends StatefulWidget {
   final LostItem item;
-  final Function(ClaimRecord) onSubmit;
+  final String ownerUid;
+  final Future<void> Function(ClaimRecord) onSubmit;
 
-  const ClaimForm({super.key, required this.item, required this.onSubmit});
+  const ClaimForm({
+    super.key,
+    required this.item,
+    required this.ownerUid,
+    required this.onSubmit,
+  });
 
   @override
   State<ClaimForm> createState() => _ClaimFormState();
@@ -1598,7 +2039,11 @@ class _ClaimFormState extends State<ClaimForm> {
   final phoneC = TextEditingController();
   final idC = TextEditingController();
   final proofC = TextEditingController();
-  final handedByC = TextEditingController();
+  final handedByC = TextEditingController(
+    text: FirebaseAuth.instance.currentUser?.displayName ?? '',
+  );
+
+  bool saving = false;
 
   @override
   void dispose() {
@@ -1629,27 +2074,42 @@ class _ClaimFormState extends State<ClaimForm> {
     );
   }
 
-  void submit() {
+  Future<void> submit() async {
     if (!formKey.currentState!.validate()) return;
 
-    widget.onSubmit(
-      ClaimRecord(
-        name: nameC.text.trim(),
-        phone: phoneC.text.trim(),
-        idNumber: idC.text.trim(),
-        proofNote: proofC.text.trim(),
-        handedBy: handedByC.text.trim(),
-        time: DateTime.now(),
-      ),
-    );
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
 
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Handover recorded.'),
-        backgroundColor: greenColor,
-      ),
-    );
+    setState(() => saving = true);
+    try {
+      await widget.onSubmit(
+        ClaimRecord(
+          itemId: widget.item.id,
+          itemTitle: widget.item.title,
+          ownerUid: widget.ownerUid,
+          name: nameC.text.trim(),
+          phone: phoneC.text.trim(),
+          idNumber: idC.text.trim(),
+          proofNote: proofC.text.trim(),
+          handedBy: handedByC.text.trim(),
+          time: DateTime.now(),
+        ),
+      );
+      navigator.pop();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Handover recorded.'),
+          backgroundColor: greenColor,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        messenger.showSnackBar(
+          SnackBar(content: Text('Save nahi hua: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -1691,9 +2151,15 @@ class _ClaimFormState extends State<ClaimForm> {
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton.icon(
-                  onPressed: submit,
-                  icon: const Icon(Icons.check),
-                  label: const Text('Confirm Handover'),
+                  onPressed: saving ? null : submit,
+                  icon: saving
+                      ? const SizedBox(
+                    height: 18,
+                    width: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                      : const Icon(Icons.check),
+                  label: Text(saving ? 'Saving...' : 'Confirm Handover'),
                 ),
               ),
             ],
