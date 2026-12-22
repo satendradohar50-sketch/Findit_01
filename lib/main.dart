@@ -58,6 +58,20 @@ const Color purpleColor = Color(0xFF8B7CFF);
 const Color blueColor = Color(0xFF5BA8FF);
 const Color greenColor = Color(0xFF48D6A0);
 
+// ---------------- DEVELOPER INF ----------------
+
+const String devName = 'Satendra Dohar';
+const String devRole = 'Flutter Developer • AI/ML';
+const String devTeam = 'Team Volcaz';
+const String devEmail = 'satendradohar@gmail.com';
+const String devGithub = 'https://github.com/satendradohar50-sketch';
+
+const String devName = 'Tanishk Dehariya ';
+const String devRole = 'Flutter Developer • AI/ML';
+const String devTeam = 'Team Volcaz';
+const String devEmail = 'tanishkdehariya@gmail.com';
+const String devGithub = 'https://github.com/satendradohar50-sketch';
+
 // ---------------- HELPERS ----------------
 
 IconData placeIcon(String placeType) {
@@ -537,6 +551,11 @@ class _FindItHomeState extends State<FindItHome> {
   List<LostItem> items = [];
   List<ClaimRecord> claims = [];
 
+  bool isAdmin = false;
+  bool initialItemsLoaded = false;
+  DateTime lastSeen = DateTime.now();
+  final searchC = TextEditingController();
+
   StreamSubscription? itemsSub;
   StreamSubscription? claimsSub;
 
@@ -554,6 +573,15 @@ class _FindItHomeState extends State<FindItHome> {
     super.initState();
     final db = FirebaseFirestore.instance;
 
+    lastSeen = user.metadata.creationTime ?? DateTime.now();
+    db.collection('users').doc(uid).get().then((d) {
+      final ts = d.data()?['lastSeen'];
+      if (ts is Timestamp && mounted) setState(() => lastSeen = ts.toDate());
+    }).catchError((_) {});
+    db.collection('admins').doc(uid).get().then((d) {
+      if (mounted) setState(() => isAdmin = d.exists);
+    }).catchError((_) {});
+
     itemsSub = db
         .collection('items')
         .orderBy('createdAt', descending: true)
@@ -561,11 +589,23 @@ class _FindItHomeState extends State<FindItHome> {
         .snapshots()
         .listen(
           (snap) {
+        final fresh = <LostItem>[];
+        if (initialItemsLoaded) {
+          for (final c in snap.docChanges) {
+            if (c.type == DocumentChangeType.added &&
+                !c.doc.metadata.hasPendingWrites) {
+              final it = LostItem.fromDoc(c.doc);
+              if (it.reporterUid != uid) fresh.add(it);
+            }
+          }
+        }
         setState(() {
           items = snap.docs.map((d) => LostItem.fromDoc(d)).toList();
           loading = false;
           loadError = null;
         });
+        initialItemsLoaded = true;
+        if (fresh.isNotEmpty) showNewItemBanner(fresh.first, fresh.length);
       },
       onError: (e) {
         setState(() {
@@ -593,6 +633,7 @@ class _FindItHomeState extends State<FindItHome> {
   void dispose() {
     itemsSub?.cancel();
     claimsSub?.cancel();
+    searchC.dispose();
     super.dispose();
   }
 
@@ -641,6 +682,168 @@ class _FindItHomeState extends State<FindItHome> {
     batch.set(db.collection('claims').doc(), record.toMap());
     batch.update(db.collection('items').doc(item.id), {'resolved': true});
     await batch.commit();
+  }
+
+  // ---------------- NOTIFICATIONS ----------------
+
+  List<LostItem> get othersItems =>
+      items.where((i) => i.reporterUid != uid).toList();
+
+  int get unreadCount =>
+      othersItems.where((i) => i.createdAt.isAfter(lastSeen)).length;
+
+  Future<void> markSeen() async {
+    final now = DateTime.now();
+    setState(() => lastSeen = now);
+    try {
+      await FirebaseFirestore.instance.collection('users').doc(uid).set(
+        {'lastSeen': Timestamp.fromDate(now)},
+        SetOptions(merge: true),
+      );
+    } catch (_) {}
+  }
+
+  void showNewItemBanner(LostItem item, int count) {
+    if (!mounted) return;
+    final msg = count > 1
+        ? '$count new reports posted'
+        : (item.type == 'Found'
+        ? 'Someone found: ${item.title} • ${item.location}'
+        : 'Someone lost: ${item.title} • ${item.location}');
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: purpleColor,
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'VIEW',
+            textColor: Colors.white,
+            onPressed: () =>
+            count > 1 ? showNotifications() : showItemDetails(item),
+          ),
+        ),
+      );
+  }
+
+  void showNotifications() {
+    final before = lastSeen;
+    final list = othersItems.take(30).toList();
+    markSeen();
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: cardColor,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(24, 22, 24, 8),
+                child: Text(
+                  'Notifications',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Flexible(
+                child: list.isEmpty
+                    ? const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(
+                    child: Text(
+                      'No notifications yet.',
+                      style: TextStyle(color: Colors.white60),
+                    ),
+                  ),
+                )
+                    : ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: list.length,
+                  itemBuilder: (_, i) {
+                    final it = list[i];
+                    final isNew = it.createdAt.isAfter(before);
+                    final verb = it.type == 'Found' ? 'found' : 'lost';
+                    return ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: purpleColor.withOpacity(0.2),
+                        child: Icon(placeIcon(it.placeType)),
+                      ),
+                      title: Text(
+                        '${it.reporterName} $verb: ${it.title}',
+                        style: TextStyle(
+                          fontWeight:
+                          isNew ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                      subtitle: Text('${it.location} • ${it.date}'),
+                      trailing: isNew
+                          ? const Icon(Icons.circle,
+                          size: 10, color: purpleColor)
+                          : null,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        showItemDetails(it);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------- ADMIN DELETE ----------------
+
+  Future<void> deleteItem(LostItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this report?'),
+        content: Text('"${item.title}" sabke liye hamesha ke liye hat jayega.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Delete',
+              style: TextStyle(color: Colors.redAccent),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('items')
+          .doc(item.id)
+          .delete();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Report delete ho gayi.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Delete nahi hua: $e')),
+        );
+      }
+    }
   }
 
   Future<void> openMap(LostItem item) async {
@@ -737,36 +940,85 @@ class _FindItHomeState extends State<FindItHome> {
   Widget buildHome() {
     final list = filteredItems;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final Widget? status = loading
+        ? const Padding(
+      padding: EdgeInsets.all(40),
+      child: Center(child: CircularProgressIndicator()),
+    )
+        : loadError != null
+        ? Padding(
+      padding: const EdgeInsets.all(24),
+      child: Text(
+        'Data load nahi hua.\nFirestore rules publish kiye?\n\n$loadError',
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Colors.redAccent),
+      ),
+    )
+        : list.isEmpty
+        ? const Padding(
+      padding: EdgeInsets.all(40),
+      child: Center(
+        child: Text(
+          'No matching items found.',
+          style: TextStyle(color: Colors.white60),
+        ),
+      ),
+    )
+        : null;
+
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 90),
+      itemCount: 1 + (status != null ? 1 : list.length),
+      itemBuilder: (context, i) {
+        if (i == 0) return homeHeader();
+        if (status != null) return status;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: itemCard(list[i - 1]),
+        );
+      },
+    );
+  }
+
+  Widget homeHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: const [
+                  Text(
+                    'FINDIT',
+                    style: TextStyle(
+                      color: purpleColor,
+                      letterSpacing: 4,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  SizedBox(height: 5),
+                  Text(
+                    'Find what matters.',
+                    style: TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: const [
-                      Text(
-                        'FINDIT',
-                        style: TextStyle(
-                          color: purpleColor,
-                          letterSpacing: 4,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      SizedBox(height: 5),
-                      Text(
-                        'Find what matters.',
-                        style: TextStyle(
-                          fontSize: 25,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
+                  IconButton(
+                    onPressed: showNotifications,
+                    icon: Badge(
+                      isLabelVisible: unreadCount > 0,
+                      label: Text('$unreadCount'),
+                      child: const Icon(Icons.notifications_outlined, size: 28),
+                    ),
                   ),
                   const CircleAvatar(
                     backgroundColor: cardColor,
@@ -774,157 +1026,127 @@ class _FindItHomeState extends State<FindItHome> {
                   ),
                 ],
               ),
-              const SizedBox(height: 22),
+            ],
+          ),
+          const SizedBox(height: 22),
 
-              // SEARCH
-              TextField(
-                onChanged: (value) {
-                  setState(() {
-                    searchQuery = value;
-                  });
-                },
-                decoration: const InputDecoration(
-                  hintText: 'Search item, train/bus no, station...',
-                  prefixIcon: Icon(Icons.search),
-                ),
-              ),
+          // SEARCH
+          TextField(
+            controller: searchC,
+            onChanged: (value) {
+              setState(() {
+                searchQuery = value;
+              });
+            },
+            decoration: const InputDecoration(
+              hintText: 'Search item, train/bus no, station...',
+              prefixIcon: Icon(Icons.search),
+            ),
+          ),
 
-              const SizedBox(height: 18),
+          const SizedBox(height: 18),
 
-              // BANNER
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [
-                      Color(0xFF6558C9),
-                      Color(0xFF344C91),
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'LOST SOMETHING?',
-                      style: TextStyle(
-                        fontSize: 12,
-                        letterSpacing: 2,
-                        color: Colors.white70,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      'Let’s find it together.',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(height: 5),
-                    Text(
-                      'Report lost or found belongings easily.',
-                      style: TextStyle(color: Colors.white70),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 22),
-
-              // QUICK ACTIONS
-              Row(
-                children: [
-                  Expanded(
-                    child: actionButton(
-                      'I Lost Something',
-                      Icons.search,
-                      blueColor,
-                          () => openReportForm('Lost'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: actionButton(
-                      'I Found Something',
-                      Icons.volunteer_activism,
-                      greenColor,
-                          () => openReportForm('Found'),
-                    ),
-                  ),
+          // BANNER
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [
+                  Color(0xFF6558C9),
+                  Color(0xFF344C91),
                 ],
               ),
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'LOST SOMETHING?',
+                  style: TextStyle(
+                    fontSize: 12,
+                    letterSpacing: 2,
+                    color: Colors.white70,
+                  ),
+                ),
+                SizedBox(height: 8),
+                Text(
+                  'Let’s find it together.',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                SizedBox(height: 5),
+                Text(
+                  'Report lost or found belongings easily.',
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ],
+            ),
+          ),
 
-              const SizedBox(height: 22),
+          const SizedBox(height: 22),
 
-              // FILTERS
-              const Text(
-                'Recent Reports',
-                style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
+          // QUICK ACTIONS
+          Row(
+            children: [
+              Expanded(
+                child: actionButton(
+                  'I Lost Something',
+                  Icons.search,
+                  blueColor,
+                      () => openReportForm('Lost'),
                 ),
               ),
-              const SizedBox(height: 12),
-
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: ['All', 'Lost', 'Found'].map((filter) {
-                    final selected = selectedFilter == filter;
-
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(filter),
-                        selected: selected,
-                        onSelected: (_) {
-                          setState(() {
-                            selectedFilter = filter;
-                          });
-                        },
-                      ),
-                    );
-                  }).toList(),
+              const SizedBox(width: 12),
+              Expanded(
+                child: actionButton(
+                  'I Found Something',
+                  Icons.volunteer_activism,
+                  greenColor,
+                      () => openReportForm('Found'),
                 ),
               ),
             ],
           ),
-        ),
 
-        // ITEM LIST
-        Expanded(
-          child: loading
-              ? const Center(child: CircularProgressIndicator())
-              : loadError != null
-              ? Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                'Data load nahi hua.\nFirestore rules publish kiye? \n\n$loadError',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.redAccent),
-              ),
+          const SizedBox(height: 22),
+
+          // FILTERS
+          const Text(
+            'Recent Reports',
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.bold,
             ),
-          )
-              : list.isEmpty
-              ? const Center(
-            child: Text(
-              'No matching items found.',
-              style: TextStyle(color: Colors.white60),
-            ),
-          )
-              : ListView.builder(
-            padding: const EdgeInsets.fromLTRB(20, 5, 20, 90),
-            itemCount: list.length,
-            itemBuilder: (context, index) {
-              return itemCard(list[index]);
-            },
           ),
-        ),
-      ],
+          const SizedBox(height: 12),
+
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: ['All', 'Lost', 'Found'].map((filter) {
+                final selected = selectedFilter == filter;
+
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(filter),
+                    selected: selected,
+                    onSelected: (_) {
+                      setState(() {
+                        selectedFilter = filter;
+                      });
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1239,6 +1461,25 @@ class _FindItHomeState extends State<FindItHome> {
                         child: const Text('I think this item is mine'),
                       ),
                     ),
+                  if (isAdmin)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.redAccent,
+                            side: const BorderSide(color: Colors.redAccent),
+                          ),
+                          onPressed: () {
+                            Navigator.pop(context);
+                            deleteItem(item);
+                          },
+                          icon: const Icon(Icons.delete_outline),
+                          label: const Text('Delete report (Admin)'),
+                        ),
+                      ),
+                    ),
                   if (isOwner && itemClaims.isNotEmpty) ...[
                     const Divider(height: 30),
                     const Text(
@@ -1515,6 +1756,12 @@ class _FindItHomeState extends State<FindItHome> {
             'Handovers',
             '${claims.length} recorded',
           ),
+          if (isAdmin)
+            profileTile(
+              Icons.admin_panel_settings,
+              'Admin',
+              'You can delete wrong reports',
+            ),
           profileTile(
             Icons.info_outline,
             'About FindIt',
@@ -1538,7 +1785,101 @@ class _FindItHomeState extends State<FindItHome> {
               ),
             ),
           ),
+          const SizedBox(height: 24),
+          developerCard(),
+          const SizedBox(height: 20),
         ],
+      ),
+    );
+  }
+
+  Widget developerCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF6558C9), Color(0xFF344C91)],
+        ),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'DEVELOPER',
+            style: TextStyle(
+              fontSize: 12,
+              letterSpacing: 2,
+              color: Colors.white70,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const CircleAvatar(
+                radius: 24,
+                backgroundColor: Colors.white24,
+                child: Icon(Icons.code, color: Colors.white),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: const [
+                    Text(
+                      devName,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(devRole, style: TextStyle(color: Colors.white70)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          devRow(Icons.groups, devTeam),
+          devRow(
+            Icons.email_outlined,
+            devEmail,
+                () => launchUrl(Uri.parse('mailto:$devEmail')),
+          ),
+          devRow(
+            Icons.link,
+            'GitHub',
+                () => launchUrl(
+              Uri.parse(devGithub),
+              mode: LaunchMode.externalApplication,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Center(
+            child: Text(
+              'Made with Flutter and Firebase',
+              style: TextStyle(color: Colors.white60, fontSize: 11),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget devRow(IconData icon, String text, [VoidCallback? onTap]) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: Colors.white70),
+            const SizedBox(width: 10),
+            Expanded(child: Text(text)),
+          ],
+        ),
       ),
     );
   }
