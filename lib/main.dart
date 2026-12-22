@@ -58,19 +58,39 @@ const Color purpleColor = Color(0xFF8B7CFF);
 const Color blueColor = Color(0xFF5BA8FF);
 const Color greenColor = Color(0xFF48D6A0);
 
-// ---------------- DEVELOPER INF ----------------
+// ---------------- DEVELOPERS (yahan details badlo) ----------------
 
-const String devName = 'Satendra Dohar';
-const String devRole = 'Flutter Developer • AI/ML';
-const String devTeam = 'Team Volcaz';
-const String devEmail = 'satendradohar@gmail.com';
-const String devGithub = 'https://github.com/satendradohar50-sketch';
+class DevInfo {
+  final String name;
+  final String role;
+  final String team;
+  final String email;
+  final String github;
 
-const String devName = 'Tanishk Dehariya ';
-const String devRole = 'Flutter Developer • AI/ML';
-const String devTeam = 'Team Volcaz';
-const String devEmail = 'tanishkdehariya@gmail.com';
-const String devGithub = 'https://github.com/satendradohar50-sketch';
+  const DevInfo({
+    required this.name,
+    required this.role,
+    required this.team,
+    required this.email,
+    this.github = '',
+  });
+}
+
+const List<DevInfo> developers = [
+  DevInfo(
+    name: 'Satendra Dohar',
+    role: 'Flutter Developer • AI/ML',
+    team: 'Team Volcaz',
+    email: 'satendradohar@gmail.com',
+    github: 'https://github.com/satendradohar50-sketch',
+  ),
+  DevInfo(
+    name: 'Tanishk Dehariya',
+    role: 'Flutter Developer',
+    team: 'Team Volcaz',
+    email: 'tanishkdehariya@gmail.com',
+  ),
+];
 
 // ---------------- HELPERS ----------------
 
@@ -1807,7 +1827,7 @@ class _FindItHomeState extends State<FindItHome> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'DEVELOPER',
+            'DEVELOPERS',
             style: TextStyle(
               fontSize: 12,
               letterSpacing: 2,
@@ -1815,48 +1835,11 @@ class _FindItHomeState extends State<FindItHome> {
             ),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              const CircleAvatar(
-                radius: 24,
-                backgroundColor: Colors.white24,
-                child: Icon(Icons.code, color: Colors.white),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text(
-                      devName,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(height: 3),
-                    Text(devRole, style: TextStyle(color: Colors.white70)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          devRow(Icons.groups, devTeam),
-          devRow(
-            Icons.email_outlined,
-            devEmail,
-                () => launchUrl(Uri.parse('mailto:$devEmail')),
-          ),
-          devRow(
-            Icons.link,
-            'GitHub',
-                () => launchUrl(
-              Uri.parse(devGithub),
-              mode: LaunchMode.externalApplication,
-            ),
-          ),
-          const SizedBox(height: 8),
+          for (int i = 0; i < developers.length; i++) ...[
+            if (i > 0) const Divider(height: 24, color: Colors.white24),
+            devBlock(developers[i]),
+          ],
+          const SizedBox(height: 14),
           const Center(
             child: Text(
               'Made with Flutter and Firebase',
@@ -1865,6 +1848,56 @@ class _FindItHomeState extends State<FindItHome> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget devBlock(DevInfo d) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const CircleAvatar(
+              radius: 24,
+              backgroundColor: Colors.white24,
+              child: Icon(Icons.code, color: Colors.white),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    d.name,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(d.role, style: const TextStyle(color: Colors.white70)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        devRow(Icons.groups, d.team),
+        devRow(
+          Icons.email_outlined,
+          d.email,
+              () => launchUrl(Uri.parse('mailto:${d.email}')),
+        ),
+        if (d.github.isNotEmpty)
+          devRow(
+            Icons.link,
+            'GitHub',
+                () => launchUrl(
+              Uri.parse(d.github),
+              mode: LaunchMode.externalApplication,
+            ),
+          ),
+      ],
     );
   }
 
