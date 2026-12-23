@@ -66,6 +66,7 @@ class DevInfo {
   final String team;
   final String email;
   final String github;
+  final String photo;
 
   const DevInfo({
     required this.name,
@@ -73,6 +74,7 @@ class DevInfo {
     required this.team,
     required this.email,
     this.github = '',
+    this.photo = '',
   });
 }
 
@@ -83,16 +85,22 @@ const List<DevInfo> developers = [
     team: 'Team Volcaz',
     email: 'satendradohar@gmail.com',
     github: 'https://github.com/satendradohar50-sketch',
+    photo: 'assets/images/satendra.jpg',
   ),
   DevInfo(
     name: 'Tanishk Dehariya',
     role: 'Flutter Developer',
     team: 'Team Volcaz',
     email: 'tanishkdehariya@gmail.com',
+    photo: 'assets/images/tanishk.jpg',
   ),
 ];
 
 // ---------------- HELPERS ----------------
+
+String? activeChatId;
+
+String hm(DateTime t) => '${t.hour}:${t.minute.toString().padLeft(2, '0')}';
 
 IconData placeIcon(String placeType) {
   switch (placeType) {
@@ -302,6 +310,83 @@ class LostItem {
       lat: (m['lat'] as num?)?.toDouble(),
       lng: (m['lng'] as num?)?.toDouble(),
       createdAt: (m['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+    );
+  }
+}
+
+class ChatInfo {
+  final String id;
+  final String itemId;
+  final String itemTitle;
+  final String reporterUid;
+  final String reporterName;
+  final String requesterUid;
+  final String requesterName;
+  final String lastMessage;
+  final String lastSenderUid;
+  final DateTime? lastTime;
+  final Map<String, DateTime> lastRead;
+
+  ChatInfo({
+    required this.id,
+    required this.itemId,
+    required this.itemTitle,
+    required this.reporterUid,
+    required this.reporterName,
+    required this.requesterUid,
+    required this.requesterName,
+    this.lastMessage = '',
+    this.lastSenderUid = '',
+    this.lastTime,
+    this.lastRead = const {},
+  });
+
+  String otherName(String uid) =>
+      uid == reporterUid ? requesterName : reporterName;
+
+  bool isUnread(String uid) {
+    if (lastMessage.isEmpty || lastSenderUid == uid || lastTime == null) {
+      return false;
+    }
+    final r = lastRead[uid];
+    return r == null || lastTime!.isAfter(r);
+  }
+
+  Map<String, dynamic> toNewMap() => {
+    'participants': [reporterUid, requesterUid],
+    'itemId': itemId,
+    'itemTitle': itemTitle,
+    'reporterUid': reporterUid,
+    'reporterName': reporterName,
+    'requesterUid': requesterUid,
+    'requesterName': requesterName,
+    'lastMessage': '',
+    'lastSenderUid': '',
+    'lastTime': Timestamp.now(),
+    'lastRead': {},
+  };
+
+  factory ChatInfo.fromDoc(DocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data() ?? {};
+    final read = <String, DateTime>{};
+    final lr = m['lastRead'];
+    if (lr is Map) {
+      lr.forEach((k, v) {
+        if (v is Timestamp) read[k.toString()] = v.toDate();
+      });
+    }
+    return ChatInfo(
+      id: d.id,
+      itemId: m['itemId'] ?? '',
+      itemTitle: m['itemTitle'] ?? '',
+      reporterUid: m['reporterUid'] ?? '',
+      reporterName: m['reporterName'] ?? 'User',
+      requesterUid: m['requesterUid'] ?? '',
+      requesterName: m['requesterName'] ?? 'User',
+      lastMessage: m['lastMessage'] ?? '',
+      lastSenderUid: m['lastSenderUid'] ?? '',
+      lastTime: (m['lastTime'] as Timestamp?)?.toDate(),
+      lastRead: read,
     );
   }
 }
@@ -578,6 +663,9 @@ class _FindItHomeState extends State<FindItHome> {
 
   StreamSubscription? itemsSub;
   StreamSubscription? claimsSub;
+  StreamSubscription? chatsSub;
+  List<ChatInfo> chats = [];
+  bool chatsLoaded = false;
 
   User get user => widget.user;
   String get uid => widget.user.uid;
@@ -647,12 +735,40 @@ class _FindItHomeState extends State<FindItHome> {
       },
       onError: (_) {},
     );
+
+    chatsSub = db
+        .collection('chats')
+        .where('participants', arrayContains: uid)
+        .snapshots()
+        .listen(
+          (snap) {
+        ChatInfo? fresh;
+        if (chatsLoaded) {
+          for (final c in snap.docChanges) {
+            if (c.type == DocumentChangeType.removed) continue;
+            final ch = ChatInfo.fromDoc(c.doc);
+            if (ch.isUnread(uid) &&
+                ch.id != activeChatId &&
+                !c.doc.metadata.hasPendingWrites) {
+              fresh = ch;
+            }
+          }
+        }
+        setState(() {
+          chats = snap.docs.map((d) => ChatInfo.fromDoc(d)).toList();
+        });
+        chatsLoaded = true;
+        if (fresh != null) showMessageBanner(fresh);
+      },
+      onError: (_) {},
+    );
   }
 
   @override
   void dispose() {
     itemsSub?.cancel();
     claimsSub?.cancel();
+    chatsSub?.cancel();
     searchC.dispose();
     super.dispose();
   }
@@ -702,6 +818,57 @@ class _FindItHomeState extends State<FindItHome> {
     batch.set(db.collection('claims').doc(), record.toMap());
     batch.update(db.collection('items').doc(item.id), {'resolved': true});
     await batch.commit();
+  }
+
+  // ---------------- MESSAGES ----------------
+
+  int get unreadChats => chats.where((c) => c.isUnread(uid)).length;
+
+  void openChat(LostItem item) {
+    final chat = ChatInfo(
+      id: '${item.id}_$uid',
+      itemId: item.id,
+      itemTitle: item.title,
+      reporterUid: item.reporterUid,
+      reporterName: item.reporterName,
+      requesterUid: uid,
+      requesterName: displayName,
+    );
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ChatScreen(chat: chat, uid: uid)),
+    );
+  }
+
+  void openMessages() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => MessagesScreen(uid: uid)),
+    );
+  }
+
+  void showMessageBanner(ChatInfo ch) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('${ch.otherName(uid)}: ${ch.lastMessage}'),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: purpleColor,
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'OPEN',
+            textColor: Colors.white,
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ChatScreen(chat: ch, uid: uid),
+              ),
+            ),
+          ),
+        ),
+      );
   }
 
   // ---------------- NOTIFICATIONS ----------------
@@ -905,6 +1072,7 @@ class _FindItHomeState extends State<FindItHome> {
       buildMyReports(),
       buildClaimLog(),
       buildProfile(),
+      buildDevelopers(),
     ];
 
     return Scaffold(
@@ -949,6 +1117,11 @@ class _FindItHomeState extends State<FindItHome> {
             icon: Icon(Icons.person_outline),
             selectedIcon: Icon(Icons.person),
             label: 'Profile',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.code),
+            selectedIcon: Icon(Icons.code),
+            label: 'Dev Team',
           ),
         ],
       ),
@@ -1033,16 +1206,20 @@ class _FindItHomeState extends State<FindItHome> {
               Row(
                 children: [
                   IconButton(
+                    onPressed: openMessages,
+                    icon: Badge(
+                      isLabelVisible: unreadChats > 0,
+                      label: Text('$unreadChats'),
+                      child: const Icon(Icons.chat_bubble_outline, size: 26),
+                    ),
+                  ),
+                  IconButton(
                     onPressed: showNotifications,
                     icon: Badge(
                       isLabelVisible: unreadCount > 0,
                       label: Text('$unreadCount'),
                       child: const Icon(Icons.notifications_outlined, size: 28),
                     ),
-                  ),
-                  const CircleAvatar(
-                    backgroundColor: cardColor,
-                    child: Icon(Icons.person, color: Colors.white),
                   ),
                 ],
               ),
@@ -1449,10 +1626,10 @@ class _FindItHomeState extends State<FindItHome> {
                       child: ElevatedButton.icon(
                         onPressed: () {
                           Navigator.pop(context);
-                          showContactDialog(item);
+                          openChat(item);
                         },
                         icon: const Icon(Icons.chat),
-                        label: const Text('Contact Reporter'),
+                        label: const Text('Message Reporter'),
                       ),
                     ),
                   if (!item.resolved && item.type == 'Found' && isOwner)
@@ -1805,17 +1982,61 @@ class _FindItHomeState extends State<FindItHome> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
-          developerCard(),
           const SizedBox(height: 20),
         ],
       ),
     );
   }
 
-  Widget developerCard() {
+  Widget buildDevelopers() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const Text(
+          'Developers',
+          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'The team behind FindIt.',
+          style: TextStyle(color: Colors.white60),
+        ),
+        const SizedBox(height: 20),
+        for (final d in developers) devCard(d),
+        const SizedBox(height: 6),
+        const Center(
+          child: Text(
+            'Made with Flutter and Firebase',
+            style: TextStyle(color: Colors.white54, fontSize: 11),
+          ),
+        ),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  Widget devAvatar(DevInfo d, {double radius = 36}) {
+    final fallback = CircleAvatar(
+      radius: radius,
+      backgroundColor: Colors.white24,
+      child: Icon(Icons.person, size: radius, color: Colors.white),
+    );
+    if (d.photo.isEmpty) return fallback;
+    return ClipOval(
+      child: Image.asset(
+        d.photo,
+        width: radius * 2,
+        height: radius * 2,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => fallback,
+      ),
+    );
+  }
+
+  Widget devCard(DevInfo d) {
     return Container(
       width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
@@ -1826,78 +2047,49 @@ class _FindItHomeState extends State<FindItHome> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'DEVELOPERS',
-            style: TextStyle(
-              fontSize: 12,
-              letterSpacing: 2,
-              color: Colors.white70,
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (int i = 0; i < developers.length; i++) ...[
-            if (i > 0) const Divider(height: 24, color: Colors.white24),
-            devBlock(developers[i]),
-          ],
-          const SizedBox(height: 14),
-          const Center(
-            child: Text(
-              'Made with Flutter and Firebase',
-              style: TextStyle(color: Colors.white60, fontSize: 11),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget devBlock(DevInfo d) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const CircleAvatar(
-              radius: 24,
-              backgroundColor: Colors.white24,
-              child: Icon(Icons.code, color: Colors.white),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    d.name,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+          Row(
+            children: [
+              devAvatar(d),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      d.name,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(d.role, style: const TextStyle(color: Colors.white70)),
-                ],
+                    const SizedBox(height: 3),
+                    Text(
+                      d.role,
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          devRow(Icons.groups, d.team),
+          devRow(
+            Icons.email_outlined,
+            d.email,
+                () => launchUrl(Uri.parse('mailto:${d.email}')),
+          ),
+          if (d.github.isNotEmpty)
+            devRow(
+              Icons.link,
+              'GitHub',
+                  () => launchUrl(
+                Uri.parse(d.github),
+                mode: LaunchMode.externalApplication,
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        devRow(Icons.groups, d.team),
-        devRow(
-          Icons.email_outlined,
-          d.email,
-              () => launchUrl(Uri.parse('mailto:${d.email}')),
-        ),
-        if (d.github.isNotEmpty)
-          devRow(
-            Icons.link,
-            'GitHub',
-                () => launchUrl(
-              Uri.parse(d.github),
-              mode: LaunchMode.externalApplication,
-            ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2538,6 +2730,355 @@ class _ClaimFormState extends State<ClaimForm> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+// ---------------- MESSAGES (INBOX) ----------------
+
+class MessagesScreen extends StatefulWidget {
+  final String uid;
+
+  const MessagesScreen({super.key, required this.uid});
+
+  @override
+  State<MessagesScreen> createState() => _MessagesScreenState();
+}
+
+class _MessagesScreenState extends State<MessagesScreen> {
+  StreamSubscription? sub;
+  List<ChatInfo> chats = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    sub = FirebaseFirestore.instance
+        .collection('chats')
+        .where('participants', arrayContains: widget.uid)
+        .snapshots()
+        .listen(
+          (snap) {
+        final list = snap.docs
+            .map((d) => ChatInfo.fromDoc(d))
+            .where((c) => c.lastMessage.isNotEmpty)
+            .toList();
+        list.sort((a, b) => (b.lastTime ?? DateTime(2000))
+            .compareTo(a.lastTime ?? DateTime(2000)));
+        if (mounted) {
+          setState(() {
+            chats = list;
+            loading = false;
+          });
+        }
+      },
+      onError: (_) {
+        if (mounted) setState(() => loading = false);
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF151D32),
+        title: const Text('Messages'),
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : chats.isEmpty
+          ? const Center(
+        child: Text(
+          'No messages yet.',
+          style: TextStyle(color: Colors.white60),
+        ),
+      )
+          : ListView.builder(
+        itemCount: chats.length,
+        itemBuilder: (context, i) {
+          final c = chats[i];
+          final unread = c.isUnread(widget.uid);
+          return ListTile(
+            leading: CircleAvatar(
+              backgroundColor: purpleColor.withOpacity(0.2),
+              child: const Icon(Icons.person),
+            ),
+            title: Text(
+              c.otherName(widget.uid),
+              style: TextStyle(
+                fontWeight:
+                unread ? FontWeight.bold : FontWeight.normal,
+              ),
+            ),
+            subtitle: Text(
+              '${c.itemTitle}\n${c.lastMessage}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            isThreeLine: true,
+            trailing: unread
+                ? const Icon(Icons.circle,
+                size: 12, color: purpleColor)
+                : null,
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) =>
+                    ChatScreen(chat: c, uid: widget.uid),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ---------------- CHAT SCREEN ----------------
+
+class ChatScreen extends StatefulWidget {
+  final ChatInfo chat;
+  final String uid;
+
+  const ChatScreen({super.key, required this.chat, required this.uid});
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final textC = TextEditingController();
+  final scrollC = ScrollController();
+  StreamSubscription? sub;
+  List<Map<String, dynamic>> msgs = [];
+  bool ready = false;
+  String? error;
+
+  late final DocumentReference<Map<String, dynamic>> ref =
+  FirebaseFirestore.instance.collection('chats').doc(widget.chat.id);
+
+  @override
+  void initState() {
+    super.initState();
+    activeChatId = widget.chat.id;
+    init();
+  }
+
+  Future<void> init() async {
+    try {
+      final snap = await ref.get();
+      if (!snap.exists) await ref.set(widget.chat.toNewMap());
+      sub = ref.collection('messages').orderBy('time').snapshots().listen(
+            (s) {
+          if (!mounted) return;
+          setState(() {
+            msgs = s.docs.map((d) => d.data()).toList();
+            ready = true;
+          });
+          markRead();
+          scrollDown();
+        },
+        onError: (e) {
+          if (mounted) {
+            setState(() {
+              error = '$e';
+              ready = true;
+            });
+          }
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          error = '$e';
+          ready = true;
+        });
+      }
+    }
+  }
+
+  Future<void> markRead() async {
+    try {
+      await ref.update({'lastRead.${widget.uid}': Timestamp.now()});
+    } catch (_) {}
+  }
+
+  void scrollDown() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (scrollC.hasClients) {
+        scrollC.jumpTo(scrollC.position.maxScrollExtent);
+      }
+    });
+  }
+
+  Future<void> send() async {
+    final text = textC.text.trim();
+    if (text.isEmpty) return;
+    textC.clear();
+    final now = Timestamp.now();
+    try {
+      final batch = FirebaseFirestore.instance.batch();
+      batch.set(ref.collection('messages').doc(), {
+        'senderUid': widget.uid,
+        'text': text,
+        'time': now,
+      });
+      batch.update(ref, {
+        'lastMessage': text,
+        'lastSenderUid': widget.uid,
+        'lastTime': now,
+        'lastRead.${widget.uid}': now,
+      });
+      await batch.commit();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Message nahi gaya: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    if (activeChatId == widget.chat.id) activeChatId = null;
+    sub?.cancel();
+    textC.dispose();
+    scrollC.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final other = widget.chat.otherName(widget.uid);
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF151D32),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              other,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              widget.chat.itemTitle,
+              style: const TextStyle(fontSize: 12, color: Colors.white60),
+            ),
+          ],
+        ),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: !ready
+                  ? const Center(child: CircularProgressIndicator())
+                  : error != null
+                  ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    'Chat load nahi hua.\nFirestore rules publish kiye?\n\n$error',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
+                ),
+              )
+                  : msgs.isEmpty
+                  ? const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'Say hello! Item ke baare me poochho.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white60),
+                  ),
+                ),
+              )
+                  : ListView.builder(
+                controller: scrollC,
+                padding: const EdgeInsets.all(16),
+                itemCount: msgs.length,
+                itemBuilder: (context, i) {
+                  final m = msgs[i];
+                  final mine = m['senderUid'] == widget.uid;
+                  final t = (m['time'] as Timestamp?)?.toDate();
+                  return Align(
+                    alignment: mine
+                        ? Alignment.centerRight
+                        : Alignment.centerLeft,
+                    child: Container(
+                      constraints: BoxConstraints(
+                        maxWidth:
+                        MediaQuery.of(context).size.width *
+                            0.75,
+                      ),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: mine
+                            ? purpleColor.withOpacity(0.35)
+                            : Colors.white.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Column(
+                        crossAxisAlignment:
+                        CrossAxisAlignment.end,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('${m['text'] ?? ''}'),
+                          if (t != null)
+                            Text(
+                              hm(t),
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: Colors.white54,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: textC,
+                      onSubmitted: (_) => send(),
+                      decoration: const InputDecoration(
+                        hintText: 'Type a message...',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: send,
+                    icon: const Icon(Icons.send),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
