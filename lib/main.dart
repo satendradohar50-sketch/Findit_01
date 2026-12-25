@@ -85,20 +85,28 @@ const List<DevInfo> developers = [
     team: 'Team Volcaz',
     email: 'satendradohar@gmail.com',
     github: 'https://github.com/satendradohar50-sketch',
-    photo: 'assets/images/satendra.jpg',
+    photo: 'assets/images/satendra.png',
   ),
   DevInfo(
     name: 'Tanishk Dehariya',
     role: 'Flutter Developer',
     team: 'Team Volcaz',
     email: 'tanishkdehariya@gmail.com',
-    photo: 'assets/images/tanishk.jpg',
+    photo: 'assets/images/tanishk.png',
   ),
 ];
 
 // ---------------- HELPERS ----------------
 
 String? activeChatId;
+
+Widget logoImage(double height) {
+  return Image.asset(
+    'assets/images/logo.png',
+    height: height,
+    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+  );
+}
 
 String hm(DateTime t) => '${t.hour}:${t.minute.toString().padLeft(2, '0')}';
 
@@ -504,13 +512,19 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'FINDIT',
-                      style: TextStyle(
-                        color: purpleColor,
-                        letterSpacing: 4,
-                        fontWeight: FontWeight.bold,
-                      ),
+                    Row(
+                      children: [
+                        logoImage(52),
+                        const SizedBox(width: 12),
+                        const Text(
+                          'FINDIT',
+                          style: TextStyle(
+                            color: purpleColor,
+                            letterSpacing: 4,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 6),
                     const Text(
@@ -1200,16 +1214,22 @@ class _FindItHomeState extends State<FindItHome> {
             children: [
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text(
-                    'FINDIT',
-                    style: TextStyle(
-                      color: purpleColor,
-                      letterSpacing: 4,
-                      fontWeight: FontWeight.bold,
-                    ),
+                children: [
+                  Row(
+                    children: [
+                      logoImage(28),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'FINDIT',
+                        style: TextStyle(
+                          color: purpleColor,
+                          letterSpacing: 4,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
                   ),
-                  SizedBox(height: 5),
+                  const SizedBox(height: 5),
                   Text(
                     'Find what matters.',
                     style: TextStyle(
