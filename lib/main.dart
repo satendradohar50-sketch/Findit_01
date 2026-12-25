@@ -681,6 +681,15 @@ class _FindItHomeState extends State<FindItHome> {
     super.initState();
     final db = FirebaseFirestore.instance;
 
+    db.collection('users').doc(uid).set({
+      'uid': uid,
+      'name': displayName,
+      'email': user.email ?? '',
+      'createdAt':
+      Timestamp.fromDate(user.metadata.creationTime ?? DateTime.now()),
+      'lastActive': Timestamp.now(),
+    }, SetOptions(merge: true)).catchError((_) {});
+
     lastSeen = user.metadata.creationTime ?? DateTime.now();
     db.collection('users').doc(uid).get().then((d) {
       final ts = d.data()?['lastSeen'];
@@ -837,6 +846,13 @@ class _FindItHomeState extends State<FindItHome> {
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => ChatScreen(chat: chat, uid: uid)),
+    );
+  }
+
+  void openAdmin() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const AdminScreen()),
     );
   }
 
@@ -1956,8 +1972,9 @@ class _FindItHomeState extends State<FindItHome> {
           if (isAdmin)
             profileTile(
               Icons.admin_panel_settings,
-              'Admin',
-              'You can delete wrong reports',
+              'Admin Dashboard',
+              'All users, logins and posts',
+              openAdmin,
             ),
           profileTile(
             Icons.info_outline,
@@ -2132,7 +2149,8 @@ class _FindItHomeState extends State<FindItHome> {
     );
   }
 
-  Widget profileTile(IconData icon, String title, String subtitle) {
+  Widget profileTile(IconData icon, String title, String subtitle,
+      [VoidCallback? onTap]) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
@@ -2140,9 +2158,11 @@ class _FindItHomeState extends State<FindItHome> {
         borderRadius: BorderRadius.circular(15),
       ),
       child: ListTile(
+        onTap: onTap,
         leading: Icon(icon, color: purpleColor),
         title: Text(title),
         subtitle: Text(subtitle),
+        trailing: onTap != null ? const Icon(Icons.chevron_right) : null,
       ),
     );
   }
@@ -2860,7 +2880,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final textC = TextEditingController();
   final scrollC = ScrollController();
   StreamSubscription? sub;
-  List<Map<String, dynamic>> msgs = [];
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> docs = [];
   bool ready = false;
   String? error;
 
@@ -2882,10 +2902,10 @@ class _ChatScreenState extends State<ChatScreen> {
             (s) {
           if (!mounted) return;
           setState(() {
-            msgs = s.docs.map((d) => d.data()).toList();
+            docs = s.docs;
             ready = true;
           });
-          markRead();
+          markSeen(s.docs);
           scrollDown();
         },
         onError: (e) {
@@ -2907,9 +2927,22 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> markRead() async {
+  // Doosre ke bheje messages "seen" mark karo (sender ko blue tick dikhega)
+  Future<void> markSeen(
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> list,
+      ) async {
+    final unseen = list.where((d) {
+      final m = d.data();
+      return m['senderUid'] != widget.uid && m['seen'] != true;
+    }).toList();
+    if (unseen.isEmpty) return;
     try {
-      await ref.update({'lastRead.${widget.uid}': Timestamp.now()});
+      final batch = FirebaseFirestore.instance.batch();
+      for (final d in unseen) {
+        batch.update(d.reference, {'seen': true});
+      }
+      batch.update(ref, {'lastRead.${widget.uid}': Timestamp.now()});
+      await batch.commit();
     } catch (_) {}
   }
 
@@ -2932,6 +2965,7 @@ class _ChatScreenState extends State<ChatScreen> {
         'senderUid': widget.uid,
         'text': text,
         'time': now,
+        'seen': false,
       });
       batch.update(ref, {
         'lastMessage': text,
@@ -2996,7 +3030,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
               )
-                  : msgs.isEmpty
+                  : docs.isEmpty
                   ? const Center(
                 child: Padding(
                   padding: EdgeInsets.all(24),
@@ -3010,10 +3044,11 @@ class _ChatScreenState extends State<ChatScreen> {
                   : ListView.builder(
                 controller: scrollC,
                 padding: const EdgeInsets.all(16),
-                itemCount: msgs.length,
+                itemCount: docs.length,
                 itemBuilder: (context, i) {
-                  final m = msgs[i];
+                  final m = docs[i].data();
                   final mine = m['senderUid'] == widget.uid;
+                  final seen = m['seen'] == true;
                   final t = (m['time'] as Timestamp?)?.toDate();
                   return Align(
                     alignment: mine
@@ -3042,14 +3077,31 @@ class _ChatScreenState extends State<ChatScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text('${m['text'] ?? ''}'),
-                          if (t != null)
-                            Text(
-                              hm(t),
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: Colors.white54,
-                              ),
-                            ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (t != null)
+                                Text(
+                                  hm(t),
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: Colors.white54,
+                                  ),
+                                ),
+                              if (mine) ...[
+                                const SizedBox(width: 4),
+                                Icon(
+                                  seen
+                                      ? Icons.done_all
+                                      : Icons.done,
+                                  size: 15,
+                                  color: seen
+                                      ? Colors.lightBlueAccent
+                                      : Colors.white54,
+                                ),
+                              ],
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -3080,6 +3132,233 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ---------------- ADMIN DASHBOARD ----------------
+
+class AdminScreen extends StatefulWidget {
+  const AdminScreen({super.key});
+
+  @override
+  State<AdminScreen> createState() => _AdminScreenState();
+}
+
+class _AdminScreenState extends State<AdminScreen> {
+  String q = '';
+  late final Future<AggregateQuerySnapshot> totalPosts =
+  FirebaseFirestore.instance.collection('items').count().get();
+
+  Widget statCard(String label, Widget value, IconData icon) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.06),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withOpacity(0.12)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: purpleColor),
+            const SizedBox(height: 8),
+            value,
+            Text(label, style: const TextStyle(color: Colors.white60)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF151D32),
+        title: const Text('Admin Dashboard'),
+      ),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: FirebaseFirestore.instance
+            .collection('users')
+            .orderBy('lastActive', descending: true)
+            .snapshots(),
+        builder: (context, snap) {
+          if (snap.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  'Data load nahi hua.\nFirestore rules publish kiye?\n\n${snap.error}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            );
+          }
+          if (!snap.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final all = snap.data!.docs.map((d) => d.data()).toList();
+          final list = all.where((u) {
+            final text = q.toLowerCase();
+            return '${u['name']}'.toLowerCase().contains(text) ||
+                '${u['email']}'.toLowerCase().contains(text);
+          }).toList();
+
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Row(
+                children: [
+                  statCard(
+                    'Users',
+                    Text(
+                      '${all.length}',
+                      style: const TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Icons.people,
+                  ),
+                  const SizedBox(width: 12),
+                  statCard(
+                    'Total posts',
+                    FutureBuilder<AggregateQuerySnapshot>(
+                      future: totalPosts,
+                      builder: (context, s) => Text(
+                        '${s.data?.count ?? '-'}',
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    Icons.inventory_2,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                onChanged: (v) => setState(() => q = v),
+                decoration: const InputDecoration(
+                  hintText: 'Search by name or email...',
+                  prefixIcon: Icon(Icons.search),
+                ),
+              ),
+              const SizedBox(height: 16),
+              if (list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(
+                    child: Text(
+                      'No users found.',
+                      style: TextStyle(color: Colors.white60),
+                    ),
+                  ),
+                ),
+              for (final u in list) _UserTile(data: u),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _UserTile extends StatefulWidget {
+  final Map<String, dynamic> data;
+
+  const _UserTile({required this.data});
+
+  @override
+  State<_UserTile> createState() => _UserTileState();
+}
+
+class _UserTileState extends State<_UserTile> {
+  late final Future<AggregateQuerySnapshot> posts = FirebaseFirestore.instance
+      .collection('items')
+      .where('reporterUid', isEqualTo: '${widget.data['uid']}')
+      .count()
+      .get();
+
+  String fmt(dynamic ts) {
+    if (ts is! Timestamp) return '-';
+    final d = ts.toDate();
+    return '${d.day}/${d.month}/${d.year} ${hm(d)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = '${widget.data['name'] ?? 'User'}';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.06),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            backgroundColor: purpleColor.withOpacity(0.25),
+            child: Text(name.isEmpty ? '?' : name[0].toUpperCase()),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+                Text(
+                  '${widget.data['email'] ?? ''}',
+                  style: const TextStyle(color: Colors.white70),
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  'ID: ${widget.data['uid'] ?? ''}',
+                  style: const TextStyle(color: Colors.white38, fontSize: 11),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Last active: ${fmt(widget.data['lastActive'])}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          FutureBuilder<AggregateQuerySnapshot>(
+            future: posts,
+            builder: (context, s) => Column(
+              children: [
+                Text(
+                  '${s.data?.count ?? '-'}',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: greenColor,
+                  ),
+                ),
+                const Text(
+                  'posts',
+                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
