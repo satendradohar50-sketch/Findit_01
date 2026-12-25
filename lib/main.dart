@@ -852,7 +852,7 @@ class _FindItHomeState extends State<FindItHome> {
   void openAdmin() {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const AdminScreen()),
+      MaterialPageRoute(builder: (_) => AdminScreen(items: items)),
     );
   }
 
@@ -3140,7 +3140,9 @@ class _ChatScreenState extends State<ChatScreen> {
 // ---------------- ADMIN DASHBOARD ----------------
 
 class AdminScreen extends StatefulWidget {
-  const AdminScreen({super.key});
+  final List<LostItem> items;
+
+  const AdminScreen({super.key, required this.items});
 
   @override
   State<AdminScreen> createState() => _AdminScreenState();
@@ -3202,7 +3204,34 @@ class _AdminScreenState extends State<AdminScreen> {
             return const Center(child: CircularProgressIndicator());
           }
 
-          final all = snap.data!.docs.map((d) => d.data()).toList();
+          final byUid = <String, Map<String, dynamic>>{};
+          for (final d in snap.data!.docs) {
+            final u = d.data();
+            byUid['${u['uid'] ?? d.id}'] = u;
+          }
+          // Purane users: jinhone abhi naya version nahi khola, unhe posts se nikalo
+          for (final it in widget.items) {
+            byUid.putIfAbsent(
+              it.reporterUid,
+                  () => {
+                'uid': it.reporterUid,
+                'name': it.reporterName,
+                'email': it.contact,
+                'lastActive': Timestamp.fromDate(it.createdAt),
+                'fromPosts': true,
+              },
+            );
+          }
+          final all = byUid.values.toList();
+          all.sort((a, b) {
+            final ta = a['lastActive'] is Timestamp
+                ? (a['lastActive'] as Timestamp).toDate()
+                : DateTime(2000);
+            final tb = b['lastActive'] is Timestamp
+                ? (b['lastActive'] as Timestamp).toDate()
+                : DateTime(2000);
+            return tb.compareTo(ta);
+          });
           final list = all.where((u) {
             final text = q.toLowerCase();
             return '${u['name']}'.toLowerCase().contains(text) ||
@@ -3333,7 +3362,7 @@ class _UserTileState extends State<_UserTile> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Last active: ${fmt(widget.data['lastActive'])}',
+                  '${widget.data['fromPosts'] == true ? 'Last post' : 'Last active'}: ${fmt(widget.data['lastActive'])}',
                   style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
               ],
