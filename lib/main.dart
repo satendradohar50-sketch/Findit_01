@@ -83,7 +83,7 @@ const List<DevInfo> developers = [
     name: 'Satendra Dohar',
     role: 'Flutter Developer • AI/ML',
     team: 'Team Volcaz',
-    email: 'satendradohar@gmail.com',
+    email: 'satendradohar50@gmail.com',
     github: 'https://github.com/satendradohar50-sketch',
     photo: 'assets/images/satendra.png',
   ),
@@ -1103,6 +1103,8 @@ class _FindItHomeState extends State<FindItHome> {
       buildClaimLog(),
       buildProfile(),
       buildDevelopers(),
+      ReviewsPage(uid: uid, userName: displayName, isAdmin: isAdmin),
+      build3DCampus(),
     ];
 
     return Scaffold(
@@ -1120,6 +1122,7 @@ class _FindItHomeState extends State<FindItHome> {
           : null,
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFF151D32),
+        labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
         selectedIndex: selectedIndex,
         indicatorColor: purpleColor.withOpacity(0.25),
         onDestinationSelected: (index) {
@@ -1152,6 +1155,16 @@ class _FindItHomeState extends State<FindItHome> {
             icon: Icon(Icons.code),
             selectedIcon: Icon(Icons.code),
             label: 'Dev Team',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.star_outline),
+            selectedIcon: Icon(Icons.star),
+            label: 'Reviews',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.view_in_ar_outlined),
+            selectedIcon: Icon(Icons.view_in_ar),
+            label: '3D Campus',
           ),
         ],
       ),
@@ -2022,6 +2035,49 @@ class _FindItHomeState extends State<FindItHome> {
           const SizedBox(height: 20),
         ],
       ),
+    );
+  }
+
+  Widget build3DCampus() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const Text(
+          '3D Campus',
+          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 20),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.06),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white.withOpacity(0.12)),
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'ये जो 3D व्यू का फीचर है, ये ओनली कॉलेज आईडी पर ही विज़ुअल है '
+                    'और अभी इस पर काम चल रहा है।',
+                style: TextStyle(fontSize: 15, height: 1.5),
+              ),
+              SizedBox(height: 14),
+              Text(
+                'The work is under processing on 3D Campus View. This feature '
+                    'is visible only with a college ID, or if you are within the '
+                    'college distance range.',
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.5,
+                  color: Colors.white70,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -3409,6 +3465,356 @@ class _UserTileState extends State<_UserTile> {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+// ---------------- REVIEWS ----------------
+
+class ReviewsPage extends StatefulWidget {
+  final String uid;
+  final String userName;
+  final bool isAdmin;
+
+  const ReviewsPage({
+    super.key,
+    required this.uid,
+    required this.userName,
+    required this.isAdmin,
+  });
+
+  @override
+  State<ReviewsPage> createState() => _ReviewsPageState();
+}
+
+class _ReviewsPageState extends State<ReviewsPage> {
+  final textC = TextEditingController();
+  int rating = 0;
+  bool saving = false;
+  bool loadedMine = false;
+
+  CollectionReference<Map<String, dynamic>> get col =>
+      FirebaseFirestore.instance.collection('reviews');
+
+  @override
+  void dispose() {
+    textC.dispose();
+    super.dispose();
+  }
+
+  void snack(String msg) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+
+  Future<void> submit() async {
+    final text = textC.text.trim();
+    if (rating == 0) {
+      snack('Pehle star rating chuno.');
+      return;
+    }
+    if (text.isEmpty) {
+      snack('Review likho.');
+      return;
+    }
+    setState(() => saving = true);
+    try {
+      await col.doc(widget.uid).set({
+        'uid': widget.uid,
+        'name': widget.userName,
+        'rating': rating,
+        'text': text,
+        'createdAt': Timestamp.now(),
+      });
+      if (mounted) snack('Review save ho gaya. Thank you!');
+    } catch (e) {
+      if (mounted) snack('Review save nahi hua: $e');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> deleteReview(DocumentReference<Map<String, dynamic>> r) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this review?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Delete',
+              style: TextStyle(color: Colors.redAccent),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await r.delete();
+      if (r.id == widget.uid && mounted) {
+        setState(() {
+          rating = 0;
+          textC.clear();
+        });
+      }
+    } catch (e) {
+      if (mounted) snack('Delete nahi hua: $e');
+    }
+  }
+
+  Widget stars(int value, {double size = 16}) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(
+        5,
+            (i) => Icon(
+          i < value ? Icons.star : Icons.star_border,
+          size: size,
+          color: Colors.amber,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: col.orderBy('createdAt', descending: true).snapshots(),
+      builder: (context, snap) {
+        if (snap.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Reviews load nahi hue.\nFirestore rules publish kiye?\n\n${snap.error}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          );
+        }
+        if (!snap.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        final docs = snap.data!.docs;
+
+        if (!loadedMine) {
+          loadedMine = true;
+          final mine = docs.where((d) => d.id == widget.uid).toList();
+          if (mine.isNotEmpty) {
+            final m = mine.first.data();
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              setState(() {
+                rating = (m['rating'] as num?)?.toInt() ?? 0;
+                textC.text = '${m['text'] ?? ''}';
+              });
+            });
+          }
+        }
+
+        final total = docs.fold<int>(
+          0,
+              (sum, d) => sum + ((d.data()['rating'] as num?)?.toInt() ?? 0),
+        );
+        final avg = docs.isEmpty ? 0.0 : total / docs.length;
+        final hasMine = docs.any((d) => d.id == widget.uid);
+
+        return ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            const Text(
+              'Reviews',
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Tell us what you think about FindIt.',
+              style: TextStyle(color: Colors.white60),
+            ),
+            const SizedBox(height: 16),
+
+            // SUMMARY
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF6558C9), Color(0xFF344C91)],
+                ),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    avg.toStringAsFixed(1),
+                    style: const TextStyle(
+                      fontSize: 38,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      stars(avg.round(), size: 20),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${docs.length} reviews',
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // WRITE / EDIT
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.06),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white.withOpacity(0.12)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    hasMine ? 'Edit your review' : 'Write a review',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: List.generate(
+                      5,
+                          (i) => IconButton(
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => setState(() => rating = i + 1),
+                        icon: Icon(
+                          i < rating ? Icons.star : Icons.star_border,
+                          color: Colors.amber,
+                          size: 34,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: textC,
+                    maxLines: 3,
+                    maxLength: 500,
+                    decoration: const InputDecoration(
+                      hintText: 'Your review...',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: saving ? null : submit,
+                      child: Text(saving ? 'Saving...' : 'Submit review'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // LIST
+            if (docs.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(
+                  child: Text(
+                    'No reviews yet. Be the first!',
+                    style: TextStyle(color: Colors.white60),
+                  ),
+                ),
+              ),
+            for (final d in docs)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.white.withOpacity(0.12)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: purpleColor.withOpacity(0.25),
+                      child: Text(
+                        '${d.data()['name'] ?? '?'}'.isEmpty
+                            ? '?'
+                            : '${d.data()['name']}'[0].toUpperCase(),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${d.data()['name'] ?? 'User'}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              stars(
+                                (d.data()['rating'] as num?)?.toInt() ?? 0,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                    () {
+                                  final t = (d.data()['createdAt']
+                                  as Timestamp?)
+                                      ?.toDate();
+                                  return t == null
+                                      ? ''
+                                      : '${t.day}/${t.month}/${t.year}';
+                                }(),
+                                style: const TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text('${d.data()['text'] ?? ''}'),
+                        ],
+                      ),
+                    ),
+                    if (widget.isAdmin || d.id == widget.uid)
+                      IconButton(
+                        tooltip: widget.isAdmin ? 'Delete (Admin)' : 'Delete',
+                        onPressed: () => deleteReview(d.reference),
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.redAccent,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 20),
+          ],
+        );
+      },
     );
   }
 }
